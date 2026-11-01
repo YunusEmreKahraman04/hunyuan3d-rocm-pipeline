@@ -1,6 +1,7 @@
 # Pipeline için yerel web arayüzü (Gradio). Modelleri kendisi yüklemez; pipeline/uret.sh'i
 # arka planda çalıştırır ve klasörleri okur. Sayfa kapansa da üretim sürer.
 # Çalıştırma: bash ui/baslat.sh   (2.0 venv'indeki gradio ile)
+import csv
 import os
 import re
 import shutil
@@ -24,13 +25,16 @@ def config():
 
 
 CFG = config()
-GIRDI, CIKTI, IS = (Path(CFG[k]) for k in ("GIRDI_DIR", "CIKTI_DIR", "IS_DIR"))
-for d in (GIRDI, CIKTI, IS):
+GIRDI, CIKTI, IS, ADAY = (Path(CFG[k]) for k in ("GIRDI_DIR", "CIKTI_DIR", "IS_DIR", "ADAY_DIR"))
+LISTE = Path(CFG["MODEL_LISTESI"])
+for d in (GIRDI, CIKTI, IS, ADAY):
     d.mkdir(parents=True, exist_ok=True)
 LOG = CIKTI / "uretim.log"
+GORSEL_LOG = ADAY / "gorsel.log"
 UZANTILAR = {".png", ".jpg", ".jpeg", ".webp"}
 
 is_sureci: subprocess.Popen | None = None
+gorsel_sureci: subprocess.Popen | None = None
 log_baslangic = 0  # bu çalıştırmanın log dosyasındaki başlangıç konumu
 son_galeri = None
 
@@ -67,8 +71,161 @@ def calisiyor() -> bool:
     return subprocess.run(["pgrep", "-f", "pipeline/uret.sh"], capture_output=True).returncode == 0
 
 
+def gorsel_calisiyor() -> bool:
+    if gorsel_sureci is not None and gorsel_sureci.poll() is None:
+        return True
+    return subprocess.run(["pgrep", "-f", "pipeline/gorsel.py"], capture_output=True).returncode == 0
+
+
+def gpu_mesgul() -> str:
+    """GPU'yu kullanan iş varsa adını döndürür (ikisi aynı anda VRAM'e sığmaz)."""
+    if calisiyor():
+        return "3D üretim"
+    if gorsel_calisiyor():
+        return "görsel üretimi"
+    return ""
+
+
 def hazir_modeller():
     return sorted(d.name for d in CIKTI.iterdir() if d.is_dir() and (d / f"{d.name}.glb").exists())
+
+
+# ---------- Görsel seç sekmesi ----------
+
+def liste_satirlari():
+    if not LISTE.exists():
+        return []
+    with open(LISTE, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def adaylar(kod):
+    return sorted((ADAY / kod).glob(f"{kod}_*.png"), key=lambda p: int(p.stem.rsplit("_", 1)[1]))
+
+
+def secilen(kod):
+    """Seçilen adayın numarası (yoksa None)."""
+    dosya = ADAY / kod / "secilen.txt"
+    return dosya.read_text().strip() if dosya.exists() and (GIRDI / f"{kod}.png").exists() else None
+
+
+def kod_etiketi(s):
+    kod = s["kod"]
+    if secilen(kod):
+        isaret = "✅"
+    elif adaylar(kod):
+        isaret = "🟡"
+    else:
+        isaret = "⬜"
+    return f"{isaret} {kod} · {s['tarif'][:48]}"
+
+
+def kod_listesi():
+    return [(kod_etiketi(s), s["kod"]) for s in liste_satirlari()]
+
+
+def aday_goster(kod):
+    if not kod:
+        return [], "", ""
+    satir = next((s for s in liste_satirlari() if s["kod"] == kod), {})
+    sec = secilen(kod)
+    galeri = [(str(p), f"aday {p.stem.rsplit('_', 1)[1]}" + (" · seçili" if p.stem.endswith(f"_{sec}") else ""))
+              for p in adaylar(kod)]
+    bilgi = f"**{kod}** · {satir.get('tur', '')} · {satir.get('oncelik', '')}  \n{satir.get('tarif', '')}"
+    if not galeri:
+        bilgi += "  \n_Henüz aday yok — \"Eksik adayları üret\"e bas._"
+    elif sec:
+        bilgi += f"  \nSeçilen: **aday {sec}** → 3D üretim kuyruğunda"
+    return galeri, bilgi, satir.get("tarif", "")
+
+
+def aday_sec(kod, evt: gr.SelectData):
+    liste = adaylar(kod)
+    if not kod or evt.index is None or evt.index >= len(liste):
+        return gr.skip(), gr.skip(), gr.skip(), gr.skip()
+    p = liste[evt.index]
+    no = p.stem.rsplit("_", 1)[1]
+    shutil.copy(p, GIRDI / f"{kod}.png")
+    (ADAY / kod / "secilen.txt").write_text(no)
+    # Görsel değiştiyse eski 3D üretimi geçersiz: sıfırdan üretilsin
+    shutil.rmtree(IS / kod, ignore_errors=True)
+    shutil.rmtree(CIKTI / kod, ignore_errors=True)
+    # Seçilmemiş bir sonraki modele geç
+    kodlar = [s["kod"] for s in liste_satirlari()]
+    i = kodlar.index(kod) if kod in kodlar else -1
+    sonraki = next((k for k in kodlar[i + 1:] + kodlar[:i + 1] if not secilen(k) and adaylar(k)), kod)
+    gr.Info(f"{kod}: aday {no} seçildi.")
+    return (gr.update(choices=kod_listesi(), value=sonraki), *aday_goster(sonraki))
+
+
+def gorsel_baslat(sadece="", tohum=0):
+    global gorsel_sureci
+    if (is_adi := gpu_mesgul()):
+        gr.Warning(f"GPU meşgul: {is_adi} sürüyor.")
+        return False
+    komut = ["bash", str(REPO / "pipeline" / "gorsel.sh")]
+    if sadece:
+        komut += ["--sadece", sadece]
+    if tohum:
+        komut += ["--tohum", str(tohum)]
+    with open(GORSEL_LOG, "a") as log:
+        gorsel_sureci = subprocess.Popen(komut, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    return True
+
+
+def eksikleri_uret():
+    if gorsel_baslat():
+        gr.Info("Eksik adaylar üretiliyor (model başına ~40 sn).")
+
+
+def yeni_adaylar(kod, tarif):
+    """Bu modelin adaylarını siler; tarif değiştiyse listeye yazar ve farklı tohumlarla yeniden üretir."""
+    if not kod:
+        return
+    if gpu_mesgul():
+        gr.Warning("GPU meşgul, biraz sonra dene.")
+        return
+    satirlar = liste_satirlari()
+    if tarif and any(s["kod"] == kod and s["tarif"] != tarif for s in satirlar):
+        for s in satirlar:
+            if s["kod"] == kod:
+                s["tarif"] = tarif.replace("\n", " ").strip()
+        with open(LISTE, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(satirlar[0].keys()))
+            w.writeheader()
+            w.writerows(satirlar)
+    for p in adaylar(kod):
+        p.unlink()
+    if gorsel_baslat(sadece=kod, tohum=int(time.time()) % 100000):
+        gr.Info(f"{kod} için yeni adaylar üretiliyor.")
+
+
+son_aday_durumu = None
+
+
+def aday_tazele(kod):
+    """Zamanlayıcı: yalnızca adaylar ya da seçimler değiştiyse listeyi ve galeriyi yeniden çiz."""
+    global son_aday_durumu
+    durum_ = (tuple(kod_listesi()), kod, tuple(map(str, adaylar(kod))) if kod else ())
+    if durum_ == son_aday_durumu:
+        return gr.skip(), gr.skip(), gr.skip(), gr.skip()
+    son_aday_durumu = durum_
+    return (gr.update(choices=kod_listesi()), *aday_goster(kod))
+
+
+def gorsel_durumu():
+    satirlar = liste_satirlari()
+    toplam = len(satirlar)
+    secili = sum(1 for s in satirlar if secilen(s["kod"]))
+    aday_var = sum(1 for s in satirlar if adaylar(s["kod"]))
+    durum_ = f"**Liste:** {toplam} model · aday var: {aday_var} · seçili: {secili}"
+    if gorsel_calisiyor():
+        son = ""
+        if GORSEL_LOG.exists():
+            son = next((s for s in reversed(GORSEL_LOG.read_text("utf-8", "replace").splitlines())
+                        if s.startswith("[gorsel]")), "")
+        durum_ += f"  \n⏳ Görsel üretimi sürüyor {son.removeprefix('[gorsel] ')}"
+    return durum_
 
 
 # ---------- Üret sekmesi ----------
@@ -104,8 +261,8 @@ def girdileri_temizle():
 
 def baslat(ucgen, yukseklik):
     global is_sureci, log_baslangic
-    if calisiyor():
-        gr.Warning("Zaten bir üretim çalışıyor.")
+    if (is_adi := gpu_mesgul()):
+        gr.Warning(f"GPU meşgul: {is_adi} sürüyor.")
         return
     if not girdiler():
         gr.Warning("Önce görsel yükle.")
@@ -216,7 +373,19 @@ MODEL_VIEWER = ('<script type="module" '
                 'src="https://cdn.jsdelivr.net/npm/@google/model-viewer@3.5.0/dist/model-viewer.min.js"></script>')
 
 with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER) as demo:
-    gr.Markdown("## Hunyuan3D Üretim\nGörselden Unity'ye hazır low-poly 3D model.")
+    gr.Markdown("## Hunyuan3D Üretim\nMetinden görsele, görselden oyuna hazır low-poly 3D modele.")
+
+    with gr.Tab("Görsel seç"):
+        with gr.Row():
+            gorsel_durum_md = gr.Markdown(gorsel_durumu)
+            eksik_btn = gr.Button("Eksik adayları üret", variant="primary", scale=0)
+        kod_secim = gr.Dropdown(label="Model (✅ seçildi · 🟡 aday var · ⬜ aday yok)", choices=kod_listesi())
+        aday_bilgi = gr.Markdown()
+        aday_galeri = gr.Gallery(label="Adaylar: beğendiğine tıkla, 3D üretim kuyruğuna girer", columns=4,
+                                 height=360, allow_preview=False, object_fit="contain")
+        with gr.Row():
+            tarif_kutu = gr.Textbox(label="Tarif (İngilizce; değiştirip yeni aday isteyebilirsin)", scale=4)
+            yeni_btn = gr.Button("Yeni adaylar üret", scale=1)
 
     with gr.Tab("Üret"):
         with gr.Row():
@@ -250,19 +419,28 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER) as demo:
             with gr.Column():
                 onizleme = gr.Image(label="Önizleme (ön / arka)", height=260, interactive=False)
                 bilgi = gr.Textbox(label="Bilgi", interactive=False)
-                indir = gr.File(label="İndir (FBX: Unity'ye sürükle, doku gömülü)", interactive=False)
+                indir = gr.File(label="İndir (GLB: Godot'ya sürükle · FBX: diğer motorlar)", interactive=False)
         with gr.Row():
             yeniden_btn = gr.Button("Yeniden üretime al")
             girdiyi_sil = gr.Checkbox(label="Girdi görselini de sil", value=False)
             sil_btn = gr.Button("Modeli sil", variant="stop")
 
     # olaylar
+    aday_ciktilari = [aday_galeri, aday_bilgi, tarif_kutu]
+    kod_secim.input(aday_goster, kod_secim, aday_ciktilari)
+    aday_galeri.select(aday_sec, kod_secim, [kod_secim, *aday_ciktilari])
+    eksik_btn.click(eksikleri_uret, None, None)
+    yeni_btn.click(yeni_adaylar, [kod_secim, tarif_kutu], None).then(aday_goster, kod_secim, aday_ciktilari)
+    gorsel_zamanlayici = gr.Timer(5.0)
+    gorsel_zamanlayici.tick(gorsel_durumu, None, gorsel_durum_md, show_progress="hidden")
+    # Liste ve galeri, üretim sürerken yeni adaylar düştükçe tazelensin
+    gorsel_zamanlayici.tick(aday_tazele, kod_secim, [kod_secim, *aday_ciktilari], show_progress="hidden")
     yukleyici.upload(yukle, yukleyici, [yukleyici, galeri, tablo])
     temizle_btn.click(girdileri_temizle, None, [galeri, tablo])
     baslat_btn.click(baslat, [ucgen, yukseklik], None)
     durdur_btn.click(durdur, None, None)
     zamanlayici = gr.Timer(2.0)
-    zamanlayici.tick(ilerleme, None, [durum_md, log_kutu, tablo, galeri])
+    zamanlayici.tick(ilerleme, None, [durum_md, log_kutu, tablo, galeri], show_progress="hidden")
 
     # Dropdown ilk seçeneği kendiliğinden seçtiği için .change her zaman tetiklenmiyor;
     # liste her güncellendiğinde modeli açıkça yükle.
@@ -277,5 +455,5 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER) as demo:
 if __name__ == "__main__":
     demo.queue().launch(
         server_name="127.0.0.1", server_port=int(os.environ.get("UI_PORT", 7870)),
-        allowed_paths=[str(CIKTI), str(GIRDI)], inbrowser=os.environ.get("UI_TARAYICI") == "1",
+        allowed_paths=[str(CIKTI), str(GIRDI), str(ADAY)], inbrowser=os.environ.get("UI_TARAYICI") == "1",
     )

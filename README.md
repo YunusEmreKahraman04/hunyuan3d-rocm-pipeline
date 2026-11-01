@@ -3,7 +3,7 @@
 Tek bir AMD Radeon kartta (RX 7900 XT, 20 GB, RDNA3/gfx1100) görselden **Unity'ye hazır, dokulu, low-poly 3D model** üreten toplu pipeline.
 
 ```
-görsel ──▶ Hunyuan3D-2.0 (şekil) ──▶ sadeleştirme ──▶ Hunyuan3D-2.1 Paint (PBR doku) ──▶ Blender ──▶ FBX / GLB
+tarif ──▶ SDXL (aday görsel) ──▶ seçim ──▶ Hunyuan3D-2.0 (şekil) ──▶ sadeleştirme ──▶ Hunyuan3D-2.1 Paint (PBR doku) ──▶ Blender ──▶ FBX / GLB
 ```
 
 - Şekil: Hunyuan3D-2.0 turbo (~25 sn/model)
@@ -35,6 +35,7 @@ Yollarda boşluk olmasın. Varsayılan çalışma klasörü `~/ai` (`config.env`
 sudo bash install/01-sistem.sh     # ROCm 6.4, swap, Blender  ->  sonra yeniden başlat
 bash install/02-hunyuan20.sh       # Hunyuan3D-2.0 (şekil)
 bash install/03-hunyuan21.sh       # Hunyuan3D-2.1 Paint (doku) + bellek yaması
+bash install/04-gorsel.sh          # SDXL: metinden aday görsel (isteğe bağlı)
 ```
 
 Toplam ~40 GB indirme. Ayrıntılar ve neden böyle yapıldığı: [docs/NOTLAR.md](docs/NOTLAR.md).
@@ -46,6 +47,7 @@ bash ui/kisayol-kur.sh    # bir kez: uygulama menüsüne "Hunyuan3D Üretim" ekl
 bash ui/baslat.sh         # ya da doğrudan başlat  ->  http://127.0.0.1:7870
 ```
 
+- **Görsel seç:** model listesindeki (`config.env: MODEL_LISTESI`, örnek: `ornek/modeller.csv`) her satır için SDXL 4 aday üretir; beğendiğine tıklarsın, 3D üretim kuyruğuna girer. Tarifi değiştirip yeni aday isteyebilirsin.
 - **Üret:** görselleri sürükle-bırak, üçgen sayısı ve yükseklik seç, başlat/durdur, canlı ilerleme ve log.
 - **Modeller:** üretilen modeli tarayıcıda döndürerek incele, ön/arka önizleme, FBX/GLB indir, sil veya yeniden üret.
 
