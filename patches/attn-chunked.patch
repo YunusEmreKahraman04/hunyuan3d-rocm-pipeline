@@ -1,0 +1,30 @@
+--- a/unet/attn_processor.py	2026-11-01 16:20:23.509648268 +0300
++++ b/unet/attn_processor.py	2026-11-01 16:20:23.510398841 +0300
+@@ -542,9 +542,24 @@
+             query, key = apply_rope_fn(query, key, head_dim, **kwargs)
+ 
+         # Compute attention
+-        hidden_states = F.scaled_dot_product_attention(
+-            query, key, value, attn_mask=attention_mask, dropout_p=0.0, is_causal=False
+-        )
++        # ROCm/20 GB VRAM: attention'ı sorgu parçalarına bölerek hesapla (sonuç aynı, tepe bellek düşük)
++        # parça boyu: skor matrisi (B*H*chunk*K) en fazla ~1 GB olsun
++        n_q, n_k = query.shape[-2], key.shape[-2]
++        rows = max(1, query.numel() // (n_q * query.shape[-1]))  # B*H
++        budget = 1 << 30
++        chunk = max(64, min(n_q, budget // (rows * n_k * query.element_size())))
++        if n_q > chunk:
++            outs = []
++            for i in range(0, query.shape[-2], chunk):
++                mask_i = attention_mask[..., i:i + chunk, :] if attention_mask is not None and attention_mask.dim() >= 2 and attention_mask.shape[-2] == query.shape[-2] else attention_mask
++                outs.append(F.scaled_dot_product_attention(
++                    query[..., i:i + chunk, :], key, value, attn_mask=mask_i, dropout_p=0.0, is_causal=False
++                ))
++            hidden_states = torch.cat(outs, dim=-2)
++        else:
++            hidden_states = F.scaled_dot_product_attention(
++                query, key, value, attn_mask=attention_mask, dropout_p=0.0, is_causal=False
++            )
+ 
+         return hidden_states, residual, input_ndim, shape_info, batch_size, attn.heads, head_dim
+ 

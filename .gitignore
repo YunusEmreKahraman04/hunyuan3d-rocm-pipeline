@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# üretim çıktıları ve modeller repoya girmez
+*.glb
+*.fbx
+*.obj
+*.log
