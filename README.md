@@ -39,7 +39,20 @@ bash install/03-hunyuan21.sh       # Hunyuan3D-2.1 Paint (doku) + bellek yaması
 
 Toplam ~40 GB indirme. Ayrıntılar ve neden böyle yapıldığı: [docs/NOTLAR.md](docs/NOTLAR.md).
 
-## Kullanım
+## Web arayüzü
+
+```bash
+bash ui/kisayol-kur.sh    # bir kez: uygulama menüsüne "Hunyuan3D Üretim" ekler
+bash ui/baslat.sh         # ya da doğrudan başlat  ->  http://127.0.0.1:7870
+```
+
+- **Üret:** görselleri sürükle-bırak, üçgen sayısı ve yükseklik seç, başlat/durdur, canlı ilerleme ve log.
+- **Modeller:** üretilen modeli tarayıcıda döndürerek incele, ön/arka önizleme, FBX/GLB indir, sil veya yeniden üret.
+
+Arayüz modelleri kendisi yüklemez; arka planda `pipeline/uret.sh`'i çalıştırır, yani sekmeyi kapatsan da üretim sürer.
+Yalnızca bu bilgisayardan erişilir (127.0.0.1). 3D görüntüleyici için `model-viewer` CDN'den yüklenir (internet gerekir).
+
+## Komut satırından kullanım
 
 ```bash
 cp gorsellerim/*.png ~/ai/girdi/
