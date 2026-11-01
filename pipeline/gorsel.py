@@ -1,6 +1,6 @@
 # Aşama 0: metinden görsel (SDXL). Model listesindeki her satır için birkaç aday görsel üretir.
 # Kullanım: python gorsel.py <liste.csv> <aday_klasoru> [--adet 4] [--sadece P1-01,K-01] [--adim 30] [--tohum 0]
-# liste.csv sütunları: kod, tur (obje|karakter|hayvan), oncelik, tarif (İngilizce)
+# liste.csv sütunları: kod, tur (obje|karakter|hayvan|mekan), oncelik, tarif (İngilizce)
 # Çıktı: <aday>/<kod>/<kod>_1.png … ve istem.txt. Yeterli aday varsa o satırı atlar.
 import argparse
 import csv
@@ -19,13 +19,20 @@ STIL = {
             "plain white background, soft studio lighting",
     "karakter": "one cute chibi toy figure of a {tarif}, full body, A-pose, chunky stylized 3D game character, "
                 "soft pastel colors, matte plastic, centered, plain white background, soft studio lighting",
+    # İçine girilebilen yerler: izometrik kesit oda, zemin + iki arka duvar; eşyalar ayrı modeller olarak konur
+    "mekan": "isometric cutaway diorama of {tarif}, square floor with only two back walls, no roof, no ceiling, "
+             "open front, empty interior, chunky stylized low-poly toy, soft pastel colors, matte plastic, "
+             "centered, plain white background, soft studio lighting",
     "hayvan": "one cute chunky toy {tarif}, full body, stylized 3D game asset, rounded shapes, soft pastel colors, "
               "matte plastic, three-quarter view, centered, plain white background, soft studio lighting",
 }
 # SDXL'in metin kodlayıcısı ~77 parçadan (token) sonrasını keser; istemler bu sınırın altında tutulur.
 NEGATIF = ("collage, grid, multiple views, multiple objects, duplicate, text, watermark, logo, scene, environment, "
            "ground, cast shadow, cropped, out of frame, dark background, photo, realistic, blurry, deformed")
-NEGATIF_TUR = {"karakter": ", two people, twins, character sheet, pedestal, base, stand"}
+NEGATIF_TUR = {
+    "karakter": ", two people, twins, character sheet, pedestal, base, stand",
+    "mekan": ", car, vehicle, furniture, desk, people, roof, ceiling, front wall, closed building, exterior, trees",
+}
 
 
 ap = argparse.ArgumentParser()

@@ -30,6 +30,7 @@ LISTE = Path(CFG["MODEL_LISTESI"])
 for d in (GIRDI, CIKTI, IS, ADAY):
     d.mkdir(parents=True, exist_ok=True)
 LOG = CIKTI / "uretim.log"
+ARSIV = GIRDI.parent / "girdi-arsiv"  # "Geçmişi temizle" biten/hatalı görselleri buraya taşır
 GORSEL_LOG = ADAY / "gorsel.log"
 UZANTILAR = {".png", ".jpg", ".jpeg", ".webp"}
 
@@ -146,7 +147,9 @@ def adaylar(kod):
 def secilen(kod):
     """Seçilen adayın numarası (yoksa None)."""
     dosya = ADAY / kod / "secilen.txt"
-    return dosya.read_text().strip() if dosya.exists() and (GIRDI / f"{kod}.png").exists() else None
+    if not dosya.exists():
+        return None
+    return dosya.read_text().strip() if (GIRDI / f"{kod}.png").exists() or (ARSIV / f"{kod}.png").exists() else None
 
 
 def kod_etiketi(s):
@@ -280,12 +283,42 @@ def aday_tazele(kod):
 
 # ---------- 2 · 3D üret ----------
 
+def aktif_girdiler():
+    """3D sırasında gösterilecekler: bitmemiş olanlar (bitenler ③ Modeller'de)."""
+    return [p for p in girdiler() if not durum(p.stem).startswith("✅")]
+
+
 def girdi_tablosu():
-    return [[p.stem, durum(p.stem)] for p in girdiler()]
+    satirlar = [[p.stem, durum(p.stem)] for p in aktif_girdiler()]
+    return satirlar or [["—", "Sırada görsel yok"]]
 
 
 def girdi_galerisi():
-    return [(str(p), f"{p.stem} · {durum(p.stem)}") for p in girdiler()]
+    return [(str(p), f"{p.stem} · {durum(p.stem)}") for p in aktif_girdiler()]
+
+
+def gecmisi_temizle():
+    """Biten ve hatalı görselleri arşive taşır, logu sıfırlar. Modeller ③ Modeller'de kalır."""
+    global log_baslangic
+    if (is_adi := gpu_mesgul()) == "3D üretim":
+        mesgul_uyarisi(is_adi)
+        return gr.skip(), gr.skip(), gr.skip()
+    ARSIV.mkdir(exist_ok=True)
+    biten = hatali = 0
+    for p in girdiler():
+        d = durum(p.stem)
+        if d.startswith("✅"):
+            biten += 1
+        elif d.startswith("❌"):
+            hatali += 1
+            shutil.rmtree(IS / p.stem, ignore_errors=True)
+        else:
+            continue
+        shutil.move(str(p), ARSIV / p.name)
+    log_baslangic = LOG.stat().st_size if LOG.exists() else 0
+    gr.Info(f"Temizlendi: {biten} biten, {hatali} hatalı kayıt kaldırıldı. Görseller girdi-arsiv klasöründe, "
+            "modeller ③ Modeller'de duruyor.")
+    return girdi_galerisi(), girdi_tablosu(), ""
 
 
 def yukle(dosyalar):
@@ -478,7 +511,7 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.t
         with gr.Row():
             with gr.Column(scale=3):
                 tablo = gr.Dataframe(headers=["Model", "Durum"], value=girdi_tablosu, interactive=False,
-                                     wrap=True, label="3D sırası")
+                                     wrap=True, label="3D sırası (bitenler ③ Modeller'e geçer)")
                 galeri = gr.Gallery(label="Sıradaki görseller", value=girdi_galerisi, columns=6, height=240,
                                     allow_preview=True)
             with gr.Column(scale=2):
@@ -491,6 +524,10 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.t
                     baslat_btn = gr.Button("▶ 3D üretimi başlat", variant="primary")
                     durdur_btn = gr.Button("■ Durdur", variant="stop")
                 uret_durum_md = gr.Markdown("Başlatılmayı bekliyor.")
+                gecmis_btn = gr.Button("🧹 Geçmişi temizle", size="sm", variant="secondary")
+                gr.Markdown("Biten ve hatalı kayıtları listeden kaldırır, logu sıfırlar. "
+                            "Hiçbir şey silinmez: görseller `girdi-arsiv` klasörüne taşınır, modeller "
+                            "③ Modeller'de kalır.", elem_classes="yardim")
         with gr.Accordion("Kendi görselini ekle (isteğe bağlı)", open=False):
             gr.Markdown("1. sekmeyi kullanmadan elindeki görselleri doğrudan 3D sırasına ekleyebilirsin. "
                         "En iyi sonuç: düz arka plan, obje tek başına ve tamamen kadrajda.", elem_classes="yardim")
@@ -539,6 +576,7 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.t
     temizle_btn.click(girdileri_temizle, None, [galeri, tablo])
     baslat_btn.click(baslat, [ucgen, yukseklik], None)
     durdur_btn.click(durdur, None, None)
+    gecmis_btn.click(gecmisi_temizle, None, [galeri, tablo, log_kutu])
 
     # ③ Modeller — Dropdown ilk seçeneği kendiliğinden seçtiği için .change her zaman tetiklenmiyor;
     # liste her güncellendiğinde modeli açıkça yükle.
