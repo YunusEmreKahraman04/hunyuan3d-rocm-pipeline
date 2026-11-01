@@ -517,7 +517,7 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.t
             with gr.Column(scale=2):
                 ucgen = gr.Slider(500, 20000, value=int(CFG.get("UCGEN", 3000)), step=500,
                                   label="Üçgen sayısı",
-                                  info="Az = daha köşeli ve hafif. Oyun objeleri için 2000–5000 önerilir.")
+                                  info="Az = daha köşeli ve hafif. PSX stili için 500–1500 önerilir.")
                 yukseklik = gr.Number(value=0, minimum=0, label="Oyundaki boy (metre)",
                                       info="0 bırakırsan ölçeğe dokunulmaz (yaklaşık 2 m çıkar).")
                 with gr.Row():

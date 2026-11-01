@@ -46,6 +46,7 @@ fi
 export PATH=/opt/rocm/bin:$PATH HIP_VISIBLE_DEVICES="$HIP_DEVICE"
 export PYTORCH_ALLOC_CONF=expandable_segments:True HF_HUB_DISABLE_IMPLICIT_TOKEN=1
 export HY21_MODEL_LOCAL="$HY21_DIR/model-local"
+export MODEL_LISTESI  # sekil.py ve temizle.py model başına "ucgen" sütununu buradan okur
 INHIBIT=(systemd-inhibit --what=idle:sleep --who=hunyuan3d --why="toplu model uretimi")
 
 log "=== Üretim başladı: hedef $UCGEN üçgen, yükseklik ${YUKSEKLIK} m ==="
@@ -58,7 +59,7 @@ log "Aşama 2/3: doku (Hunyuan3D-2.1 Paint)"
     "${INHIBIT[@]}" "$HY21_DIR/venv/bin/python" "$PIPE/doku.py" "$IS")
 
 log "Aşama 3/3: Blender temizlik ve dışa aktarma"
-blender -b --python "$PIPE/temizle.py" -- "$IS" "$CIKTI" "$UCGEN" "$YUKSEKLIK" 2>&1 \
+blender -b --python "$PIPE/temizle.py" -- "$IS" "$CIKTI" "$UCGEN" "$YUKSEKLIK" "${DOKU_PX:-0}" 2>&1 \
     | grep -E "^\[temizle\]|Error|Traceback" || true
 
 log "=== Bitti ==="

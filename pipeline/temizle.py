@@ -1,5 +1,5 @@
 # Aşama 3: Blender'da sadeleştirme ve Unity için dışa aktarma.
-# Kullanım: blender -b --python temizle.py -- <is_klasoru> <cikti_klasoru> <hedef_ucgen> [yukseklik_m]
+# Kullanım: blender -b --python temizle.py -- <is_klasoru> <cikti_klasoru> <hedef_ucgen> [yukseklik_m] [doku_px]
 # <is>/<ad>/doku/textured.obj -> <cikti>/<ad>/<ad>.glb, <ad>.fbx, onizleme.png
 # yukseklik_m verilirse model o yüksekliğe ölçeklenir (0 = dokunma).
 import math
@@ -13,6 +13,37 @@ args = sys.argv[sys.argv.index("--") + 1:]
 IS, CIKTI = Path(args[0]), Path(args[1])
 HEDEF_UCGEN = int(args[2])
 YUKSEKLIK = float(args[3]) if len(args) > 3 else 0.0
+DOKU_PX = int(args[4]) if len(args) > 4 else 0  # >0: dokuları bu boyuta indir ve nokta filtreli yap (PSX)
+
+def model_ucgenleri():
+    """config.env'deki model listesinde (MODEL_LISTESI) 'ucgen' sütunu doluysa kod -> üçgen sayısı."""
+    import csv
+    import os
+    yol = os.environ.get("MODEL_LISTESI", "")
+    if not yol or not os.path.exists(yol):
+        return {}
+    with open(yol, newline="", encoding="utf-8") as f:
+        return {s["kod"]: int(s["ucgen"]) for s in csv.DictReader(f) if (s.get("ucgen") or "").strip().isdigit()}
+
+
+OZEL_UCGEN = model_ucgenleri()
+
+
+def dokulari_kucult(hedef, ad):
+    """Dokuları DOKU_PX'e indirir, çıktı klasörüne kaydeder (FBX dosyadan kopyalar) ve nokta filtreli yapar."""
+    for mat in bpy.data.materials:
+        if not mat.use_nodes:
+            continue
+        for node in mat.node_tree.nodes:
+            if node.type != "TEX_IMAGE" or node.image is None:
+                continue
+            node.interpolation = "Closest"  # glTF'e NEAREST örnekleyici olarak yazılır
+            img = node.image
+            if max(img.size) > DOKU_PX:
+                img.scale(DOKU_PX, DOKU_PX)
+            img.filepath_raw = str(hedef / f"{ad}_{Path(img.name).stem}.png")
+            img.file_format = "PNG"
+            img.save()
 
 
 def ucgen_sayisi(obj):
@@ -69,9 +100,10 @@ for d in isler:
     once = ucgen_sayisi(obj)
 
     # Sadeleştir (UV'ler ve doku korunur)
-    if once > HEDEF_UCGEN:
+    hedef_ucgen = OZEL_UCGEN.get(ad, HEDEF_UCGEN)
+    if once > hedef_ucgen:
         mod = obj.modifiers.new("Decimate", "DECIMATE")
-        mod.ratio = HEDEF_UCGEN / once
+        mod.ratio = hedef_ucgen / once
         bpy.ops.object.modifier_apply(modifier=mod.name)
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
@@ -88,6 +120,8 @@ for d in isler:
     obj.data.transform(Matrix.Translation(-taban))
     obj.location = (0, 0, 0)
     sonra = ucgen_sayisi(obj)
+    if DOKU_PX > 0:
+        dokulari_kucult(hedef, ad)
 
     bpy.ops.export_scene.gltf(filepath=str(hedef / f"{ad}.glb"), use_selection=False)
     bpy.ops.export_scene.fbx(filepath=str(hedef / f"{ad}.fbx"), path_mode="COPY", embed_textures=True,

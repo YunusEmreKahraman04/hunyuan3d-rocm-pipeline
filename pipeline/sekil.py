@@ -17,6 +17,20 @@ GIRDI, IS = Path(sys.argv[1]), Path(sys.argv[2])
 HEDEF_UCGEN = int(sys.argv[3]) if len(sys.argv) > 3 else 40000
 UZANTILAR = {".png", ".jpg", ".jpeg", ".webp"}
 
+
+def model_ucgenleri():
+    """config.env'deki model listesinde (MODEL_LISTESI) 'ucgen' sütunu doluysa kod -> üçgen sayısı."""
+    import csv
+    import os
+    yol = os.environ.get("MODEL_LISTESI", "")
+    if not yol or not os.path.exists(yol):
+        return {}
+    with open(yol, newline="", encoding="utf-8") as f:
+        return {s["kod"]: int(s["ucgen"]) for s in csv.DictReader(f) if (s.get("ucgen") or "").strip().isdigit()}
+
+
+OZEL_UCGEN = model_ucgenleri()
+
 gorseller = sorted(p for p in GIRDI.iterdir() if p.suffix.lower() in UZANTILAR)
 yapilacak = [p for p in gorseller if not (IS / p.stem / "sekil.glb").exists()]
 print(f"[sekil] {len(gorseller)} görsel, {len(yapilacak)} tanesi yapılacak", flush=True)
@@ -45,8 +59,9 @@ for i, yol in enumerate(yapilacak, 1):
         mesh = degenerate(floater(mesh))
         # Sadeleştirmeyi dokudan ÖNCE yap: 2.1 dokuyu doğrudan low-poly modele çizer (dikiş yırtığı olmaz).
         # 2.1'in remesh adımı yalnızca 40 bin yüzü aşan modelleri sadeleştirir.
-        mesh = reducer(mesh, max_facenum=HEDEF_UCGEN)
+        mesh = reducer(mesh, max_facenum=OZEL_UCGEN.get(yol.stem, HEDEF_UCGEN))
         mesh.export(hedef / "sekil.glb")
+        (hedef / "HATA.txt").unlink(missing_ok=True)  # önceki denemeden kalan hata kaydı artık geçersiz
         print(f"[sekil] {i}/{len(yapilacak)} {yol.name}: {len(mesh.faces)} yüz, {time.time() - t0:.0f} sn", flush=True)
     except Exception as e:  # tek görsel hatası tüm partiyi durdurmasın
         print(f"[sekil] HATA {yol.name}: {e}", flush=True)

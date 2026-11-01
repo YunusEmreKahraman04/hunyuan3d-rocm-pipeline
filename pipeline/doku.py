@@ -50,6 +50,7 @@ for i, d in enumerate(isler, 1):
     try:
         paint(mesh_path=str(doku / "sekil.glb"), image_path=str(d / "girdi.png"),
               output_mesh_path=str(doku / "textured.obj"), save_glb=False)
+        (d / "HATA.txt").unlink(missing_ok=True)  # önceki denemeden kalan hata kaydı artık geçersiz
         print(f"[doku] {i}/{len(isler)} {d.name}: {time.time() - t0:.0f} sn", flush=True)
     except Exception as e:
         print(f"[doku] HATA {d.name}: {e}", flush=True)

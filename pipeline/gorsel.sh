@@ -13,4 +13,4 @@ fi
 mkdir -p "$ADAY_DIR"
 export HIP_VISIBLE_DEVICES="$HIP_DEVICE" PYTORCH_ALLOC_CONF=expandable_segments:True HF_HUB_DISABLE_IMPLICIT_TOKEN=1
 exec systemd-inhibit --what=idle:sleep --who=hunyuan3d --why="gorsel uretimi" \
-    "$T2I_VENV/bin/python" "$PIPE/gorsel.py" "$MODEL_LISTESI" "$ADAY_DIR" "$@"
+    "$T2I_VENV/bin/python" "$PIPE/gorsel.py" "$MODEL_LISTESI" "$ADAY_DIR" --stil "${STIL:-psx}" "$@"
