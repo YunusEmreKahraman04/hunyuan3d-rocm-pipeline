@@ -1,5 +1,5 @@
-# Pipeline için yerel web arayüzü (Gradio). Modelleri kendisi yüklemez; pipeline/uret.sh'i
-# arka planda çalıştırır ve klasörleri okur. Sayfa kapansa da üretim sürer.
+# Pipeline için yerel web arayüzü (Gradio). Modelleri kendisi yüklemez; pipeline/gorsel.sh ve
+# pipeline/uret.sh'i arka planda çalıştırır ve klasörleri okur. Sayfa kapansa da üretim sürer.
 # Çalıştırma: bash ui/baslat.sh   (2.0 venv'indeki gradio ile)
 import csv
 import os
@@ -37,9 +37,10 @@ is_sureci: subprocess.Popen | None = None
 gorsel_sureci: subprocess.Popen | None = None
 log_baslangic = 0  # bu çalıştırmanın log dosyasındaki başlangıç konumu
 son_galeri = None
+son_aday_durumu = None
 
 
-# ---------- yardımcılar ----------
+# ---------- ortak yardımcılar ----------
 
 def guvenli_ad(ad: str) -> str:
     """Dosya adını boşluksuz/ASCII yap (ROCm ve Blender yollarında sorun çıkmasın)."""
@@ -53,15 +54,16 @@ def girdiler():
 
 
 def durum(ad: str) -> str:
-    if (CIKTI / ad / f"{ad}.fbx").exists():
-        return "✅ hazır"
+    """Bir görselin 3D üretimdeki yeri, düz Türkçeyle."""
+    if (CIKTI / ad / f"{ad}.glb").exists():
+        return "✅ Hazır"
     if (IS / ad / "HATA.txt").exists():
-        return "❌ hata"
+        return "❌ Hata (log'a bak)"
     if (IS / ad / "doku" / "textured.obj").exists():
-        return "⏳ dışa aktarılacak"
+        return "3/3 dışa aktarılacak"
     if (IS / ad / "sekil.glb").exists():
-        return "⏳ doku bekliyor"
-    return "⏳ bekliyor"
+        return "2/3 doku bekliyor"
+    return "Sırada"
 
 
 def calisiyor() -> bool:
@@ -82,15 +84,53 @@ def gpu_mesgul() -> str:
     if calisiyor():
         return "3D üretim"
     if gorsel_calisiyor():
-        return "görsel üretimi"
+        return "aday görsel üretimi"
     return ""
+
+
+def mesgul_uyarisi(is_adi):
+    gr.Warning(f"Şu an {is_adi} sürüyor. Ekran kartı iki işi aynı anda kaldıramıyor; bitince tekrar dene.")
 
 
 def hazir_modeller():
     return sorted(d.name for d in CIKTI.iterdir() if d.is_dir() and (d / f"{d.name}.glb").exists())
 
 
-# ---------- Görsel seç sekmesi ----------
+def son_satir(dosya, onek):
+    if not dosya.exists():
+        return ""
+    return next((s for s in reversed(dosya.read_text("utf-8", "replace").replace("\r", "\n").splitlines())
+                 if s.startswith(onek)), "")
+
+
+def durum_cubugu():
+    """Her sekmenin üstünde: ekran kartı ne yapıyor, iş nerede."""
+    satirlar = liste_satirlari()
+    secili = sum(1 for s in satirlar if secilen(s["kod"]))
+    aday_var = sum(1 for s in satirlar if adaylar(s["kod"]))
+    sirada = sum(1 for p in girdiler() if not durum(p.stem).startswith("✅"))
+    hazir = len(hazir_modeller())
+    if gorsel_calisiyor():
+        # İlerleme klasörlerden sayılır: üretim arayüzden de terminalden de başlatılmış olabilir
+        son = max((p for p in ADAY.glob("*/*_*.png")), key=lambda p: p.stat().st_mtime, default=None)
+        is_ = (f"🔵 **Aday görseller üretiliyor** — {aday_var}/{len(satirlar)} modelin adayı var"
+               + (f" (en son: {son.parent.name})" if son else ""))
+    elif calisiyor():
+        asama = son_satir(LOG, "[").split("] ", 1)[-1]
+        m = re.search(r"Aşama (\d)/3: (.*)", next(
+            (s for s in reversed(LOG.read_text("utf-8", "replace").splitlines()) if "Aşama" in s), "")) \
+            if LOG.exists() else None
+        is_ = f"🟣 **3D üretim sürüyor** — aşama {m.group(1)}/3: {m.group(2)}" if m else "🟣 **3D üretim sürüyor**"
+        if asama and re.match(r"\d+/\d+", asama):
+            is_ += f" · {asama}"
+    else:
+        is_ = "🟢 **Ekran kartı boşta** — yeni bir iş başlatabilirsin"
+    return (f"{is_}  \n"
+            f"Liste: **{len(satirlar)}** model · Adayı olan: **{aday_var}** · Görseli seçilen: **{secili}** · "
+            f"3D sırasında: **{sirada}** · 3D hazır: **{hazir}**")
+
+
+# ---------- 1 · Görsel seç ----------
 
 def liste_satirlari():
     if not LISTE.exists():
@@ -117,26 +157,48 @@ def kod_etiketi(s):
         isaret = "🟡"
     else:
         isaret = "⬜"
-    return f"{isaret} {kod} · {s['tarif'][:48]}"
+    return f"{isaret} {kod} — {s['tarif'][:50]}"
 
 
 def kod_listesi():
     return [(kod_etiketi(s), s["kod"]) for s in liste_satirlari()]
 
 
+def ilk_bekleyen():
+    """Açılışta gösterilecek model: adayı olup henüz seçilmemiş ilk model."""
+    satirlar = liste_satirlari()
+    return next((s["kod"] for s in satirlar if adaylar(s["kod"]) and not secilen(s["kod"])),
+                satirlar[0]["kod"] if satirlar else None)
+
+
 def aday_goster(kod):
     if not kod:
-        return [], "", ""
+        return [], "Listede model yok.", ""
     satir = next((s for s in liste_satirlari() if s["kod"] == kod), {})
     sec = secilen(kod)
-    galeri = [(str(p), f"aday {p.stem.rsplit('_', 1)[1]}" + (" · seçili" if p.stem.endswith(f"_{sec}") else ""))
-              for p in adaylar(kod)]
-    bilgi = f"**{kod}** · {satir.get('tur', '')} · {satir.get('oncelik', '')}  \n{satir.get('tarif', '')}"
+    galeri = []
+    for p in adaylar(kod):
+        no = p.stem.rsplit("_", 1)[1]
+        galeri.append((str(p), f"✅ {no}. aday — SEÇİLİ" if no == sec else f"{no}. aday"))
+    tur = {"obje": "obje", "karakter": "karakter", "hayvan": "hayvan"}.get(satir.get("tur", ""), "")
+    bilgi = f"### {kod} · {tur}\n{satir.get('tarif', '')}\n\n"
     if not galeri:
-        bilgi += "  \n_Henüz aday yok — \"Eksik adayları üret\"e bas._"
+        bilgi += "⬜ **Bu modelin henüz adayı yok.** Yukarıdaki \"Eksik adayları üret\" düğmesine bas."
     elif sec:
-        bilgi += f"  \nSeçilen: **aday {sec}** → 3D üretim kuyruğunda"
+        bilgi += (f"✅ **{sec}. aday seçildi.** 3D üretim sırasında. "
+                  "Fikrini değiştirirsen başka bir adaya tıkla.")
+    else:
+        bilgi += "🟡 **Seçim bekliyor.** Aşağıdaki 4 adaydan beğendiğine tıkla."
     return galeri, bilgi, satir.get("tarif", "")
+
+
+def komsu(kod, adim):
+    kodlar = [s["kod"] for s in liste_satirlari()]
+    if not kodlar:
+        return gr.skip(), [], "", ""
+    i = kodlar.index(kod) if kod in kodlar else 0
+    yeni = kodlar[(i + adim) % len(kodlar)]
+    return (gr.update(value=yeni), *aday_goster(yeni))
 
 
 def aday_sec(kod, evt: gr.SelectData):
@@ -154,14 +216,15 @@ def aday_sec(kod, evt: gr.SelectData):
     kodlar = [s["kod"] for s in liste_satirlari()]
     i = kodlar.index(kod) if kod in kodlar else -1
     sonraki = next((k for k in kodlar[i + 1:] + kodlar[:i + 1] if not secilen(k) and adaylar(k)), kod)
-    gr.Info(f"{kod}: aday {no} seçildi.")
+    gr.Info(f"{kod}: {no}. aday seçildi ve 3D sırasına eklendi."
+            + (f" Sıradaki model: {sonraki}" if sonraki != kod else " Seçilecek başka model kalmadı."))
     return (gr.update(choices=kod_listesi(), value=sonraki), *aday_goster(sonraki))
 
 
 def gorsel_baslat(sadece="", tohum=0):
     global gorsel_sureci
     if (is_adi := gpu_mesgul()):
-        gr.Warning(f"GPU meşgul: {is_adi} sürüyor.")
+        mesgul_uyarisi(is_adi)
         return False
     komut = ["bash", str(REPO / "pipeline" / "gorsel.sh")]
     if sadece:
@@ -174,16 +237,21 @@ def gorsel_baslat(sadece="", tohum=0):
 
 
 def eksikleri_uret():
+    eksik = sum(1 for s in liste_satirlari() if not adaylar(s["kod"]))
+    if not eksik:
+        gr.Info("Listedeki bütün modellerin adayları zaten var.")
+        return
     if gorsel_baslat():
-        gr.Info("Eksik adaylar üretiliyor (model başına ~40 sn).")
+        gr.Info(f"{eksik} model için aday üretimi başladı (model başına ~40 sn). "
+                "Hazır olanlardan seçmeye hemen başlayabilirsin.")
 
 
 def yeni_adaylar(kod, tarif):
     """Bu modelin adaylarını siler; tarif değiştiyse listeye yazar ve farklı tohumlarla yeniden üretir."""
     if not kod:
         return
-    if gpu_mesgul():
-        gr.Warning("GPU meşgul, biraz sonra dene.")
+    if (is_adi := gpu_mesgul()):
+        mesgul_uyarisi(is_adi)
         return
     satirlar = liste_satirlari()
     if tarif and any(s["kod"] == kod and s["tarif"] != tarif for s in satirlar):
@@ -197,10 +265,7 @@ def yeni_adaylar(kod, tarif):
     for p in adaylar(kod):
         p.unlink()
     if gorsel_baslat(sadece=kod, tohum=int(time.time()) % 100000):
-        gr.Info(f"{kod} için yeni adaylar üretiliyor.")
-
-
-son_aday_durumu = None
+        gr.Info(f"{kod} için 4 yeni aday üretiliyor (~40 sn). Gelince burada görünecek.")
 
 
 def aday_tazele(kod):
@@ -213,25 +278,10 @@ def aday_tazele(kod):
     return (gr.update(choices=kod_listesi()), *aday_goster(kod))
 
 
-def gorsel_durumu():
-    satirlar = liste_satirlari()
-    toplam = len(satirlar)
-    secili = sum(1 for s in satirlar if secilen(s["kod"]))
-    aday_var = sum(1 for s in satirlar if adaylar(s["kod"]))
-    durum_ = f"**Liste:** {toplam} model · aday var: {aday_var} · seçili: {secili}"
-    if gorsel_calisiyor():
-        son = ""
-        if GORSEL_LOG.exists():
-            son = next((s for s in reversed(GORSEL_LOG.read_text("utf-8", "replace").splitlines())
-                        if s.startswith("[gorsel]")), "")
-        durum_ += f"  \n⏳ Görsel üretimi sürüyor {son.removeprefix('[gorsel] ')}"
-    return durum_
-
-
-# ---------- Üret sekmesi ----------
+# ---------- 2 · 3D üret ----------
 
 def girdi_tablosu():
-    return [[p.name, durum(p.stem)] for p in girdiler()]
+    return [[p.stem, durum(p.stem)] for p in girdiler()]
 
 
 def girdi_galerisi():
@@ -239,50 +289,62 @@ def girdi_galerisi():
 
 
 def yukle(dosyalar):
+    eklenen = 0
     for f in dosyalar or []:
         kaynak = Path(f)
         if kaynak.suffix.lower() not in UZANTILAR:
             continue
-        hedef = GIRDI / f"{guvenli_ad(kaynak.stem)}{kaynak.suffix.lower()}"
-        shutil.copy(kaynak, hedef)
+        shutil.copy(kaynak, GIRDI / f"{guvenli_ad(kaynak.stem)}{kaynak.suffix.lower()}")
+        eklenen += 1
+    if eklenen:
+        gr.Info(f"{eklenen} görsel 3D sırasına eklendi.")
     return None, girdi_galerisi(), girdi_tablosu()
 
 
 def girdileri_temizle():
-    """Henüz üretilmemiş (hazır olmayan) girdileri siler; hazır modellere dokunmaz."""
-    if calisiyor():
-        gr.Warning("Üretim sürerken girdiler silinemez.")
+    """Henüz 3D'si üretilmemiş görselleri sıradan çıkarır; hazır modellere dokunmaz."""
+    if (is_adi := gpu_mesgul()) == "3D üretim":
+        mesgul_uyarisi(is_adi)
     else:
+        n = 0
         for p in girdiler():
-            if not (CIKTI / p.stem / f"{p.stem}.fbx").exists():
+            if not durum(p.stem).startswith("✅"):
                 p.unlink()
+                (ADAY / p.stem / "secilen.txt").unlink(missing_ok=True)
+                n += 1
+        gr.Info(f"{n} görsel sıradan çıkarıldı." if n else "Sırada bekleyen görsel yoktu.")
     return girdi_galerisi(), girdi_tablosu()
 
 
 def baslat(ucgen, yukseklik):
     global is_sureci, log_baslangic
     if (is_adi := gpu_mesgul()):
-        gr.Warning(f"GPU meşgul: {is_adi} sürüyor.")
+        mesgul_uyarisi(is_adi)
         return
-    if not girdiler():
-        gr.Warning("Önce görsel yükle.")
+    bekleyen = [p for p in girdiler() if not durum(p.stem).startswith("✅")]
+    if not bekleyen:
+        gr.Warning("Sırada görsel yok. Önce 1. sekmede aday seç ya da aşağıdan kendi görselini ekle.")
         return
     log_baslangic = LOG.stat().st_size if LOG.exists() else 0
     is_sureci = subprocess.Popen(
         ["bash", str(REPO / "pipeline" / "uret.sh"), "--ucgen", str(int(ucgen)), "--yukseklik", str(yukseklik)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )
-    gr.Info("Üretim başladı.")
+    gr.Info(f"3D üretim başladı: {len(bekleyen)} model, tahmini {max(1, round(len(bekleyen) * 1.5))} dk.")
 
 
 def durdur():
-    if calisiyor():
+    if calisiyor() and is_sureci is not None:
         os.killpg(is_sureci.pid, signal.SIGTERM)
-        gr.Info("Durduruluyor… Yarım kalan model bir sonraki başlatmada kaldığı yerden devam eder.")
+        gr.Info("Durduruluyor. Yarım kalan model, bir dahaki başlatmada kaldığı yerden devam eder.")
+    elif calisiyor():
+        gr.Warning("Bu üretim terminalden başlatılmış; oradan Ctrl+C ile durdur.")
+    else:
+        gr.Info("Çalışan bir 3D üretim yok.")
 
 
 def ilerleme():
-    """Zamanlayıcı her tetiklendiğinde: durum satırı, log kuyruğu, girdi tablosu."""
+    """Zamanlayıcı: 3D üretim durumu, log, sıra tablosu ve galeri."""
     metin = ""
     if LOG.exists():
         with open(LOG, "rb") as f:
@@ -291,46 +353,48 @@ def ilerleme():
     # tqdm satırlarını at, sadece anlamlı satırlar kalsın
     satirlar = [s for s in metin.replace("\r", "\n").splitlines()
                 if re.match(r"^\[(\d\d:\d\d:\d\d|sekil|doku|temizle)\]|Traceback|Error|HATA|açık|boş|eksik", s)]
-    asama = "Hazır"
     if calisiyor():
-        asama = "Çalışıyor"
+        asama = "⏳ **Çalışıyor**"
         for s in reversed(satirlar):
             m = re.search(r"Aşama (\d)/3: (.*)", s)
             if m:
-                asama = f"Çalışıyor — aşama {m.group(1)}/3: {m.group(2)}"
+                asama = f"⏳ **Çalışıyor — aşama {m.group(1)}/3:** {m.group(2)}"
                 break
-        son = next((s for s in reversed(satirlar) if re.match(r"^\[(sekil|doku)\] \d+/\d+", s)), None)
-        if son:
-            asama += f" · son biten: {son.split('] ', 1)[1]}"
     elif is_sureci is not None and is_sureci.returncode not in (0, None):
-        asama = f"Durdu (çıkış kodu {is_sureci.returncode}) — logu kontrol et"
-    # Galeriyi yalnızca girdi listesi ya da durumlar değişince yenile (her tikte yenilemek önizlemeyi kapatır)
+        asama = "⚠️ **Yarıda kaldı.** Sebebini aşağıdaki \"Ayrıntılı log\"da görebilirsin."
+    elif is_sureci is not None:
+        asama = "✅ **Bitti.** Sonuçlar 3. sekmede (Modeller)."
+    else:
+        asama = "Başlatılmayı bekliyor."
     global son_galeri
     galeri = girdi_galerisi()
     galeri_guncelle = gr.skip() if galeri == son_galeri else galeri
     son_galeri = galeri
-    return f"**Durum:** {asama}", "\n".join(satirlar[-40:]), girdi_tablosu(), galeri_guncelle
+    return asama, "\n".join(satirlar[-40:]), girdi_tablosu(), galeri_guncelle
 
 
-# ---------- Modeller sekmesi ----------
+# ---------- 3 · Modeller ----------
 
 def gorunum_html(glb_url=None):
     if not glb_url:
-        return "<div style='height:480px;display:grid;place-items:center;opacity:.6'>Model seç</div>"
-    return (f"<model-viewer src='{glb_url}' camera-controls touch-action='pan-y' shadow-intensity='0.6' "
-            "exposure='1.1' style='width:100%;height:480px;background:#ececec;border-radius:8px'></model-viewer>")
+        return ("<div style='height:480px;display:grid;place-items:center;opacity:.6;"
+                "border:1px dashed #bbb;border-radius:8px'>Yukarıdan bir model seç</div>")
+    return (f"<model-viewer src='{glb_url}' camera-controls auto-rotate touch-action='pan-y' "
+            "shadow-intensity='0.6' exposure='1.1' "
+            "style='width:100%;height:480px;background:#ececec;border-radius:8px'></model-viewer>")
 
 
 def model_sec(ad):
     if not ad:
-        return gorunum_html(), None, None, ""
+        return gorunum_html(), None, None, "Henüz hazır model yok. 2. sekmeden 3D üretimi başlat."
     d = CIKTI / ad
-    dosyalar = [str(d / f"{ad}.fbx"), str(d / f"{ad}.glb")]
+    dosyalar = [str(d / f"{ad}.glb"), str(d / f"{ad}.fbx")]
     bilgi = ""
-    if LOG.exists():
-        satir = [s for s in LOG.read_text("utf-8", "replace").splitlines() if s.startswith(f"[temizle] {ad}:")]
-        if satir:
-            bilgi = satir[-1].split(": ", 1)[1]
+    satir = son_satir(LOG, f"[temizle] {ad}:")
+    m = re.search(r"-> (\d+) üçgen, boyut \(([\d.]+), ([\d.]+), ([\d.]+)\)", satir)
+    if m:
+        bilgi = (f"**{m.group(1)} üçgen** · boyut (en × derinlik × boy): "
+                 f"{float(m.group(2)):.2f} × {float(m.group(3)):.2f} × {float(m.group(4)):.2f} m")
     glb_url = f"/gradio_api/file={d / f'{ad}.glb'}?t={int((d / f'{ad}.glb').stat().st_mtime)}"
     return gorunum_html(glb_url), str(d / "onizleme.png"), [f for f in dosyalar if Path(f).exists()], bilgi
 
@@ -341,8 +405,8 @@ def yenile_liste(secili=None):
 
 
 def modeli_sil(ad, girdiyi_de_sil):
-    if calisiyor():
-        gr.Warning("Üretim sürerken silinemez.")
+    if (is_adi := gpu_mesgul()) == "3D üretim":
+        mesgul_uyarisi(is_adi)
         return yenile_liste(ad)
     if ad:
         shutil.rmtree(CIKTI / ad, ignore_errors=True)
@@ -351,19 +415,20 @@ def modeli_sil(ad, girdiyi_de_sil):
             for p in girdiler():
                 if p.stem == ad:
                     p.unlink()
-        gr.Info(f"{ad} silindi.")
+            (ADAY / ad / "secilen.txt").unlink(missing_ok=True)
+        gr.Info(f"{ad} silindi." + (" Görseli de sıradan çıkarıldı." if girdiyi_de_sil else ""))
     return yenile_liste()
 
 
 def yeniden_uretime_al(ad):
-    """Modeli siler ama girdiyi bırakır; bir sonraki başlatmada sıfırdan üretilir."""
-    if calisiyor():
-        gr.Warning("Üretim sürerken yapılamaz.")
+    """Modeli siler ama görseli bırakır; 2. sekmede başlatınca sıfırdan üretilir."""
+    if (is_adi := gpu_mesgul()) == "3D üretim":
+        mesgul_uyarisi(is_adi)
         return yenile_liste(ad)
     if ad:
         shutil.rmtree(CIKTI / ad, ignore_errors=True)
         shutil.rmtree(IS / ad, ignore_errors=True)
-        gr.Info(f"{ad} yeniden üretim için sıraya alındı. Üret sekmesinden başlat.")
+        gr.Info(f"{ad} silindi ve yeniden 3D sırasına alındı. 2. sekmeden başlat.")
     return yenile_liste()
 
 
@@ -371,78 +436,111 @@ def yeniden_uretime_al(ad):
 
 MODEL_VIEWER = ('<script type="module" '
                 'src="https://cdn.jsdelivr.net/npm/@google/model-viewer@3.5.0/dist/model-viewer.min.js"></script>')
+CSS = """
+footer {display: none !important}
+.adimlar {font-size: 15px}
+.durum-cubugu {padding: 10px 14px; border-radius: 8px; background: var(--block-background-fill);
+               border: 1px solid var(--border-color-primary)}
+.yardim {opacity: .85}
+"""
 
-with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER) as demo:
-    gr.Markdown("## Hunyuan3D Üretim\nMetinden görsele, görselden oyuna hazır low-poly 3D modele.")
+with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.themes.Soft()) as demo:
+    gr.Markdown("# Hunyuan3D Üretim\nYazılı tariften oyuna hazır, dokulu low-poly 3D modele.")
+    gr.Markdown("**① Görsel seç** — yapay zekâ her model için 4 görsel çizer, sen birini seçersin &nbsp;→&nbsp; "
+                "**② 3D üret** — seçilen görseller 3D modele çevrilir &nbsp;→&nbsp; "
+                "**③ Modeller** — bitenleri incele ve indir",
+                elem_classes="adimlar")
+    durum_md = gr.Markdown(durum_cubugu, elem_classes="durum-cubugu")
 
-    with gr.Tab("Görsel seç"):
-        with gr.Row():
-            gorsel_durum_md = gr.Markdown(gorsel_durumu)
-            eksik_btn = gr.Button("Eksik adayları üret", variant="primary", scale=0)
-        kod_secim = gr.Dropdown(label="Model (✅ seçildi · 🟡 aday var · ⬜ aday yok)", choices=kod_listesi())
+    with gr.Tab("① Görsel seç"):
+        gr.Markdown("Listedeki her model için 4 aday görsel üretilir. **Beğendiğine tıkla**: görsel 3D sırasına "
+                    "girer ve sıradaki modele geçersin. Hiçbiri olmadıysa en alttan tarifi değiştirip yeni aday iste.",
+                    elem_classes="yardim")
+        with gr.Row(equal_height=True):
+            onceki_btn = gr.Button("◀ Önceki", scale=0, min_width=110)
+            kod_secim = gr.Dropdown(label="Model  (✅ seçildi · 🟡 seçim bekliyor · ⬜ henüz adayı yok)",
+                                    choices=kod_listesi(), value=ilk_bekleyen(), scale=5)
+            sonraki_btn = gr.Button("Sonraki ▶", scale=0, min_width=110)
+            eksik_btn = gr.Button("Eksik adayları üret", variant="primary", scale=0, min_width=200)
         aday_bilgi = gr.Markdown()
-        aday_galeri = gr.Gallery(label="Adaylar: beğendiğine tıkla, 3D üretim kuyruğuna girer", columns=4,
-                                 height=360, allow_preview=False, object_fit="contain")
-        with gr.Row():
-            tarif_kutu = gr.Textbox(label="Tarif (İngilizce; değiştirip yeni aday isteyebilirsin)", scale=4)
-            yeni_btn = gr.Button("Yeni adaylar üret", scale=1)
+        aday_galeri = gr.Gallery(label="Adaylar — beğendiğine tıkla", show_label=True, columns=4, height=380,
+                                 allow_preview=False, object_fit="contain")
+        with gr.Accordion("Hiçbiri olmadı mı? Tarifi değiştir, yeni aday iste", open=False):
+            tarif_kutu = gr.Textbox(label="Tarif", lines=2,
+                                    info="İngilizce yaz; obje ne kadar net tarif edilirse o kadar iyi. "
+                                         "Stil (low-poly, pastel, beyaz arka plan) otomatik eklenir.")
+            yeni_btn = gr.Button("Bu tarifle 4 yeni aday üret")
 
-    with gr.Tab("Üret"):
+    with gr.Tab("② 3D üret"):
+        gr.Markdown("Sıradaki her görsel 3D modele çevrilir: **şekil → sadeleştirme → doku → dışa aktarma**. "
+                    "Model başına yaklaşık 1,5 dakika. Sekmeyi ya da tarayıcıyı kapatsan da üretim devam eder.",
+                    elem_classes="yardim")
         with gr.Row():
             with gr.Column(scale=3):
-                yukleyici = gr.File(label="Görselleri buraya sürükle (png / jpg / webp)",
-                                    file_count="multiple", file_types=["image"], type="filepath")
-                galeri = gr.Gallery(label="Girdiler", value=girdi_galerisi, columns=5, height=320,
+                tablo = gr.Dataframe(headers=["Model", "Durum"], value=girdi_tablosu, interactive=False,
+                                     wrap=True, label="3D sırası")
+                galeri = gr.Gallery(label="Sıradaki görseller", value=girdi_galerisi, columns=6, height=240,
                                     allow_preview=True)
-                temizle_btn = gr.Button("Bekleyen girdileri temizle", size="sm", variant="secondary")
             with gr.Column(scale=2):
                 ucgen = gr.Slider(500, 20000, value=int(CFG.get("UCGEN", 3000)), step=500,
-                                  label="Hedef üçgen sayısı")
-                yukseklik = gr.Number(value=0, label="Yükseklik (metre, 0 = ölçeğe dokunma)", minimum=0)
-                gr.Markdown("İpucu: düz arka plan, obje tek başına ve tam görünür. "
-                            "Hunyuan3D-2.0 arayüzü açıksa kapat.")
+                                  label="Üçgen sayısı",
+                                  info="Az = daha köşeli ve hafif. Oyun objeleri için 2000–5000 önerilir.")
+                yukseklik = gr.Number(value=0, minimum=0, label="Oyundaki boy (metre)",
+                                      info="0 bırakırsan ölçeğe dokunulmaz (yaklaşık 2 m çıkar).")
                 with gr.Row():
-                    baslat_btn = gr.Button("Üretimi başlat", variant="primary")
-                    durdur_btn = gr.Button("Durdur", variant="stop")
-                durum_md = gr.Markdown("**Durum:** Hazır")
-                tablo = gr.Dataframe(headers=["Görsel", "Durum"], value=girdi_tablosu, interactive=False,
-                                     wrap=True)
-        log_kutu = gr.Textbox(label="Log", lines=12, max_lines=12, autoscroll=True, interactive=False)
+                    baslat_btn = gr.Button("▶ 3D üretimi başlat", variant="primary")
+                    durdur_btn = gr.Button("■ Durdur", variant="stop")
+                uret_durum_md = gr.Markdown("Başlatılmayı bekliyor.")
+        with gr.Accordion("Kendi görselini ekle (isteğe bağlı)", open=False):
+            gr.Markdown("1. sekmeyi kullanmadan elindeki görselleri doğrudan 3D sırasına ekleyebilirsin. "
+                        "En iyi sonuç: düz arka plan, obje tek başına ve tamamen kadrajda.", elem_classes="yardim")
+            yukleyici = gr.File(label="Görselleri buraya sürükle (png / jpg / webp)",
+                                file_count="multiple", file_types=["image"], type="filepath")
+            temizle_btn = gr.Button("Henüz üretilmemiş görselleri sıradan çıkar", size="sm", variant="secondary")
+        with gr.Accordion("Ayrıntılı log", open=False):
+            log_kutu = gr.Textbox(show_label=False, lines=12, max_lines=12, autoscroll=True, interactive=False)
 
-    with gr.Tab("Modeller") as modeller_tab:
-        with gr.Row():
-            secim = gr.Dropdown(label="Model", choices=hazir_modeller(), scale=3)
-            yenile_btn = gr.Button("Listeyi yenile", scale=1)
+    with gr.Tab("③ Modeller") as modeller_tab:
+        gr.Markdown("Biten modelleri burada incele. **Fareyle sürükle: döndür · tekerlek: yakınlaştır.** "
+                    "GLB'yi Godot'ya doğrudan sürükleyebilirsin; dokusu içinde gömülü.", elem_classes="yardim")
+        with gr.Row(equal_height=True):
+            secim = gr.Dropdown(label="Model", choices=hazir_modeller(), scale=4)
+            yenile_btn = gr.Button("Listeyi yenile", scale=0, min_width=140)
         with gr.Row():
             # Gradio'nun Model3D bileşeni bazı tarayıcılarda GLB'yi hiç yüklemiyor; model-viewer kullan
-            gorunum = gr.HTML(gorunum_html(), label="3D (sürükle: döndür, kaydır: yakınlaş)")
-            with gr.Column():
-                onizleme = gr.Image(label="Önizleme (ön / arka)", height=260, interactive=False)
-                bilgi = gr.Textbox(label="Bilgi", interactive=False)
-                indir = gr.File(label="İndir (GLB: Godot'ya sürükle · FBX: diğer motorlar)", interactive=False)
-        with gr.Row():
-            yeniden_btn = gr.Button("Yeniden üretime al")
-            girdiyi_sil = gr.Checkbox(label="Girdi görselini de sil", value=False)
-            sil_btn = gr.Button("Modeli sil", variant="stop")
+            with gr.Column(scale=3):
+                gorunum = gr.HTML(gorunum_html())
+            with gr.Column(scale=2):
+                bilgi = gr.Markdown()
+                onizleme = gr.Image(label="Önizleme (önden / arkadan)", height=240, interactive=False)
+                indir = gr.File(label="İndir — GLB: Godot için · FBX: diğer motorlar için", interactive=False)
+        with gr.Accordion("Beğenmedin mi? Modeli değiştir", open=False):
+            gr.Markdown("**Sil ve yeniden üret:** görsel kalır, model 3D sırasına geri döner (farklı sonuç "
+                        "istiyorsan önce 1. sekmede başka aday seç).  \n"
+                        "**Modeli sil:** modeli siler; kutuyu işaretlersen görsel de sıradan çıkar.",
+                        elem_classes="yardim")
+            with gr.Row():
+                yeniden_btn = gr.Button("Sil ve yeniden üret")
+                girdiyi_sil = gr.Checkbox(label="Görseli de sil", value=False)
+                sil_btn = gr.Button("Modeli sil", variant="stop")
 
-    # olaylar
+    # ① Görsel seç
     aday_ciktilari = [aday_galeri, aday_bilgi, tarif_kutu]
+    demo.load(aday_goster, kod_secim, aday_ciktilari)
     kod_secim.input(aday_goster, kod_secim, aday_ciktilari)
+    onceki_btn.click(lambda k: komsu(k, -1), kod_secim, [kod_secim, *aday_ciktilari])
+    sonraki_btn.click(lambda k: komsu(k, 1), kod_secim, [kod_secim, *aday_ciktilari])
     aday_galeri.select(aday_sec, kod_secim, [kod_secim, *aday_ciktilari])
     eksik_btn.click(eksikleri_uret, None, None)
     yeni_btn.click(yeni_adaylar, [kod_secim, tarif_kutu], None).then(aday_goster, kod_secim, aday_ciktilari)
-    gorsel_zamanlayici = gr.Timer(5.0)
-    gorsel_zamanlayici.tick(gorsel_durumu, None, gorsel_durum_md, show_progress="hidden")
-    # Liste ve galeri, üretim sürerken yeni adaylar düştükçe tazelensin
-    gorsel_zamanlayici.tick(aday_tazele, kod_secim, [kod_secim, *aday_ciktilari], show_progress="hidden")
+
+    # ② 3D üret
     yukleyici.upload(yukle, yukleyici, [yukleyici, galeri, tablo])
     temizle_btn.click(girdileri_temizle, None, [galeri, tablo])
     baslat_btn.click(baslat, [ucgen, yukseklik], None)
     durdur_btn.click(durdur, None, None)
-    zamanlayici = gr.Timer(2.0)
-    zamanlayici.tick(ilerleme, None, [durum_md, log_kutu, tablo, galeri], show_progress="hidden")
 
-    # Dropdown ilk seçeneği kendiliğinden seçtiği için .change her zaman tetiklenmiyor;
+    # ③ Modeller — Dropdown ilk seçeneği kendiliğinden seçtiği için .change her zaman tetiklenmiyor;
     # liste her güncellendiğinde modeli açıkça yükle.
     model_ciktilari = [gorunum, onizleme, indir, bilgi]
     secim.input(model_sec, secim, model_ciktilari)
@@ -450,6 +548,14 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER) as demo:
     modeller_tab.select(lambda s: yenile_liste(s), secim, secim).then(model_sec, secim, model_ciktilari)
     sil_btn.click(modeli_sil, [secim, girdiyi_sil], secim).then(model_sec, secim, model_ciktilari)
     yeniden_btn.click(yeniden_uretime_al, secim, secim).then(model_sec, secim, model_ciktilari)
+
+    # Zamanlayıcılar (ilerleme göstergesi gizli: her tikte ekranda "queue" yazısı çıkmasın)
+    hizli = gr.Timer(2.0)
+    hizli.tick(ilerleme, None, [uret_durum_md, log_kutu, tablo, galeri], show_progress="hidden")
+    hizli.tick(durum_cubugu, None, durum_md, show_progress="hidden")
+    yavas = gr.Timer(5.0)
+    # Liste ve galeri, üretim sürerken yeni adaylar düştükçe tazelensin
+    yavas.tick(aday_tazele, kod_secim, [kod_secim, *aday_ciktilari], show_progress="hidden")
 
 
 if __name__ == "__main__":
