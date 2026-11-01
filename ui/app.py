@@ -501,7 +501,7 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.t
         with gr.Accordion("Hiçbiri olmadı mı? Tarifi değiştir, yeni aday iste", open=False):
             tarif_kutu = gr.Textbox(label="Tarif", lines=2,
                                     info="İngilizce yaz; obje ne kadar net tarif edilirse o kadar iyi. "
-                                         "Stil (low-poly, pastel, beyaz arka plan) otomatik eklenir.")
+                                         "Stil (PSX low-poly, beyaz arka plan) otomatik eklenir.")
             yeni_btn = gr.Button("Bu tarifle 4 yeni aday üret")
 
     with gr.Tab("② 3D üret"):
@@ -515,7 +515,7 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.t
                 galeri = gr.Gallery(label="Sıradaki görseller", value=girdi_galerisi, columns=6, height=240,
                                     allow_preview=True)
             with gr.Column(scale=2):
-                ucgen = gr.Slider(500, 20000, value=int(CFG.get("UCGEN", 3000)), step=500,
+                ucgen = gr.Slider(500, 20000, value=int(CFG.get("UCGEN", 1000)), step=500,
                                   label="Üçgen sayısı",
                                   info="Az = daha köşeli ve hafif. PSX stili için 500–1500 önerilir.")
                 yukseklik = gr.Number(value=0, minimum=0, label="Oyundaki boy (metre)",
@@ -539,7 +539,7 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.t
 
     with gr.Tab("③ Modeller") as modeller_tab:
         gr.Markdown("Biten modelleri burada incele. **Fareyle sürükle: döndür · tekerlek: yakınlaştır.** "
-                    "GLB'yi Godot'ya doğrudan sürükleyebilirsin; dokusu içinde gömülü.", elem_classes="yardim")
+                    "FBX'i Unity'ye doğrudan sürükleyebilirsin; dokusu içinde gömülü (Filter Mode: Point yap).", elem_classes="yardim")
         with gr.Row(equal_height=True):
             secim = gr.Dropdown(label="Model", choices=hazir_modeller(), scale=4)
             yenile_btn = gr.Button("Listeyi yenile", scale=0, min_width=140)
@@ -550,7 +550,7 @@ with gr.Blocks(title="Hunyuan3D Üretim", head=MODEL_VIEWER, css=CSS, theme=gr.t
             with gr.Column(scale=2):
                 bilgi = gr.Markdown()
                 onizleme = gr.Image(label="Önizleme (önden / arkadan)", height=240, interactive=False)
-                indir = gr.File(label="İndir — GLB: Godot için · FBX: diğer motorlar için", interactive=False)
+                indir = gr.File(label="İndir — FBX: Unity için · GLB: diğer motorlar / glTFast", interactive=False)
         with gr.Accordion("Beğenmedin mi? Modeli değiştir", open=False):
             gr.Markdown("**Sil ve yeniden üret:** görsel kalır, model 3D sırasına geri döner (farklı sonuç "
                         "istiyorsan önce 1. sekmede başka aday seç).  \n"

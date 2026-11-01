@@ -1,6 +1,6 @@
 # hunyuan3d-rocm-pipeline
 
-Tek bir AMD Radeon kartta (RX 7900 XT, 20 GB, RDNA3/gfx1100) görselden **Unity'ye hazır, dokulu, low-poly 3D model** üreten toplu pipeline.
+Tek bir AMD Radeon kartta (RX 7900 XT, 20 GB, RDNA3/gfx1100) tariften ya da görselden **Unity'ye hazır, dokulu, low-poly 3D model** üreten toplu pipeline. Varsayılan stil PSX / PS1 dönemi (Lethal Company havası); `config.env` içinde `STIL=pastel` ile oyuncak stiline geçilebilir.
 
 ```
 tarif ──▶ SDXL (aday görsel) ──▶ seçim ──▶ Hunyuan3D-2.0 (şekil) ──▶ sadeleştirme ──▶ Hunyuan3D-2.1 Paint (PBR doku) ──▶ Blender ──▶ FBX / GLB
@@ -58,14 +58,14 @@ Yalnızca bu bilgisayardan erişilir (127.0.0.1). 3D görüntüleyici için `mod
 
 ```bash
 cp gorsellerim/*.png ~/ai/girdi/
-bash pipeline/uret.sh --ucgen 3000
+bash pipeline/uret.sh --ucgen 1000
 ```
 
-Her görsel için `~/ai/cikti/<ad>/` altında `<ad>.fbx` (doku gömülü, Unity'ye sürükle), `<ad>.glb` ve `onizleme.png`.
+Her görsel için `~/ai/cikti/<ad>/` altında `<ad>.fbx` (doku gömülü, Unity'ye sürükle), `<ad>.glb` ve `onizleme.png`. Dokular `DOKU_PX` (varsayılan 512) boyutuna indirilir ve GLB'de nokta filtreli (NEAREST) işaretlenir; Unity'de dokunun Filter Mode'unu Point yap.
 
 | Seçenek | Anlamı |
 |---|---|
-| `--ucgen N` | Hedef üçgen sayısı (varsayılan 3000) |
+| `--ucgen N` | Hedef üçgen sayısı (varsayılan `config.env: UCGEN`, PSX için 1000). Model listesindeki `ucgen` sütunu model başına bunu geçersiz kılar: ince/detaylı objeler (ekran kartı gibi) 1000'de çöker, 3000 ister |
 | `--yukseklik M` | Modeli M metre yüksekliğe ölçekle (0 = dokunma) |
 | `--girdi`, `--cikti` | Klasörleri değiştir |
 
